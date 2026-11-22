@@ -6202,6 +6202,10 @@ function initDB(){
     DB.fornitori=INITIAL_FORNITORI.map((f,i)=>({id:'FORN-'+String(i+1).padStart(3,'0'),
       nome:f.nome,alias:f.alias.map(a=>({...a}))}));
   }
+  if(!Array.isArray(DB.categorie_spesa)){
+    DB.categorie_spesa=['Acquisto Merce','Carburante','Telefono/Internet','Altra Uscita'];
+    DB.cassa.forEach(r=>{if((r.uscita||0)>0&&r.tipo&&r.tipo!=='Rettifica'&&!DB.categorie_spesa.includes(r.tipo))DB.categorie_spesa.push(r.tipo);});
+  }
   if(!DB.cnt.fornitore)DB.cnt.fornitore=DB.fornitori.length+1;
   DB.magazzino.forEach(m=>{m.giacenza=m.carico-m.scarico+m.rettifica;});
   saveDB();
@@ -7367,6 +7371,7 @@ function apriCliente(id){
   h+=`<button class="btn btn-p" onclick="nuovoOrdineCliente('${id}')">➕ Nuovo Ordine</button>
   <button class="btn btn-s" onclick="modificaPrezzoCliente('${id}')">💶 Modifica Prezzo Cliente</button>
   <button class="btn btn-s" onclick="prezziCliente('${id}')">📋 Prezzi per Prodotto${Object.keys(c.prezzi||{}).length?' ('+Object.keys(c.prezzi).length+')':''}</button>
+  <button class="btn btn-s" onclick="closeMO();go('storico');pgStorico(document.getElementById('cnt'),'${id}')">📜 Consegne del cliente</button>
   <button class="btn btn-s" onclick="modificaProdAbit('${id}')">✏️ Modifica Prodotto Abituale</button>
   <button class="btn btn-s" onclick="modificaSaldoManuale('${id}')">💳 Modifica Saldo</button>
   <button class="btn btn-s" onclick="closeMO()">Chiudi</button>`;
@@ -7488,6 +7493,148 @@ window.eliminaPrezzoProdCliente=function(id,i){
   delete c.prezzi[k];
   saveDB();toast('Prezzo specifico rimosso');prezziCliente(id);
 };
+
+// ── CATEGORIE DI SPESA ──────────────────────────────────────────────────
+let catPeriodo='mese';
+function sincronizzaCategorieSpesa(){
+  DB.cassa.forEach(r=>{
+    if((r.uscita||0)>0&&r.tipo&&r.tipo!=='Rettifica'&&!DB.categorie_spesa.includes(r.tipo))DB.categorie_spesa.push(r.tipo);
+  });
+}
+function opzioniCategorieSpesa(sel){
+  let h='';
+  if(sel===''||sel===undefined&&false)h+=`<option value="" selected>— Senza categoria —</option>`;
+  DB.categorie_spesa.forEach(cn=>{h+=`<option value="${escHtml(cn)}"${cn===sel?' selected':''}>${escHtml(cn)}</option>`;});
+  if(sel&&!DB.categorie_spesa.includes(sel))h=`<option value="${escHtml(sel)}" selected>${escHtml(sel)}</option>`+h;
+  return h;
+}
+function periodoSpese(key){
+  const now=new Date();const y=now.getFullYear(),m=now.getMonth(),d=now.getDate();
+  let ini,fin=new Date(y,m,d,23,59,59,999);
+  if(key==='mese')ini=new Date(y,m,1);
+  else if(key==='mese_prec'){ini=new Date(y,m-1,1);fin=new Date(y,m,0,23,59,59,999);}
+  else if(key==='30gg')ini=new Date(y,m,d-29);
+  else if(key==='anno')ini=new Date(y,0,1);
+  else{ini=new Date(2000,0,1);fin=new Date(2100,0,1);}
+  return{ini:ini.getTime(),fin:fin.getTime()};
+}
+function speseNelPeriodo(key){
+  const{ini,fin}=periodoSpese(key);
+  return DB.cassa.filter(r=>{
+    if(!((r.uscita||0)>0)||r.tipo==='Rettifica')return false;
+    if(key==='tutto')return true;
+    const t=parseDataIt(r.data);
+    return t>=ini&&t<=fin;
+  });
+}
+const ETICHETTE_PERIODO={mese:'Questo mese',mese_prec:'Mese scorso','30gg':'Ultimi 30 giorni',anno:"Quest'anno",tutto:'Tutto'};
+function totaliPerCategoria(key){
+  sincronizzaCategorieSpesa();
+  const righe=speseNelPeriodo(key);
+  const per={};
+  DB.categorie_spesa.forEach(cn=>{per[cn]={tot:0,n:0};});
+  righe.forEach(r=>{const k=r.tipo||'';if(!per[k])per[k]={tot:0,n:0};per[k].tot+=r.uscita;per[k].n++;});
+  const tot=righe.reduce((s,r)=>s+r.uscita,0);
+  return{per,tot,righe};
+}
+function mostraCategorieSpesa(key){
+  if(key)catPeriodo=key;
+  const{per,tot}=totaliPerCategoria(catPeriodo);
+  const voci=Object.keys(per).map(k=>({k,...per[k]})).sort((a,b)=>b.tot-a.tot||a.k.localeCompare(b.k));
+  let h=`<div class="mh"></div><h3>🏷️ Categorie di Spesa</h3>
+  <div class="fg"><label>Periodo</label>
+    <select class="fc" id="cat-per" onchange="mostraCategorieSpesa(this.value)">
+      ${Object.keys(ETICHETTE_PERIODO).map(k=>`<option value="${k}"${k===catPeriodo?' selected':''}>${ETICHETTE_PERIODO[k]}</option>`).join('')}
+    </select></div>
+  <div style="background:var(--cr2);border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
+    <span style="font-size:13px">Totale spese del periodo</span><strong style="font-size:20px;color:var(--rd)">€${f(tot)}</strong></div>
+  <div class="card" style="margin-bottom:12px">`;
+  voci.forEach(v=>{
+    const idx=DB.categorie_spesa.indexOf(v.k);
+    const perc=tot>0?Math.round(v.tot/tot*100):0;
+    h+=`<div class="li"${idx>=0?` onclick="apriCategoriaSpesa(${idx})"`:''}>
+      <div class="nf"><div class="nm" style="font-size:13px">${v.k===''?'Senza categoria':escHtml(v.k)}</div>
+        <div style="height:6px;background:var(--gy);border-radius:3px;margin:4px 0"><div style="height:6px;width:${perc}%;background:var(--br3);border-radius:3px"></div></div>
+        <div class="sb">${v.n} ${v.n===1?'spesa':'spese'} · ${perc}%</div></div>
+      <div class="rt"><div class="am" style="color:${v.tot>0?'var(--rd)':'#aaa'}">€${f(v.tot)}</div>${idx>=0?'<span style="color:var(--br);font-size:16px">›</span>':''}</div>
+    </div>`;
+  });
+  h+=`</div>
+  <button class="btn btn-p" onclick="nuovaCategoriaSpesa()">➕ Nuova Categoria</button>
+  <button class="btn btn-s" onclick="esportaCategorieSpesa()">📊 Esporta Excel</button>
+  <div style="font-size:12px;color:#888;margin:4px 0 10px 2px">Per cambiare la categoria di una spesa già registrata: Cassa → tocca la spesa → Categoria di spesa.</div>
+  <button class="btn btn-s" onclick="closeMO()">Chiudi</button>`;
+  document.getElementById('mc').innerHTML=h;openMO();
+}
+function nuovaCategoriaSpesa(){
+  document.getElementById('mc').innerHTML=`<div class="mh"></div><h3>➕ Nuova Categoria</h3>
+  <div class="fg"><label>Nome categoria</label><input class="fc" id="cat-nome" placeholder="es. Assicurazione"></div>
+  <button class="btn btn-ok" onclick="salvaNuovaCategoriaSpesa()">✅ Crea</button>
+  <button class="btn btn-s" onclick="mostraCategorieSpesa()">← Indietro</button>`;
+}
+window.salvaNuovaCategoriaSpesa=function(){
+  const nome=(document.getElementById('cat-nome').value||'').trim();
+  if(!nome){toast('Inserisci il nome della categoria');return;}
+  if(DB.categorie_spesa.some(x=>x.toLowerCase()===nome.toLowerCase())){toast('Esiste già una categoria con questo nome');return;}
+  DB.categorie_spesa.push(nome);
+  saveDB();toast('Categoria creata');mostraCategorieSpesa();
+};
+function usoCategoriaSpesa(nome){
+  const righe=DB.cassa.filter(r=>(r.uscita||0)>0&&r.tipo!=='Rettifica'&&r.tipo===nome);
+  return{n:righe.length,tot:righe.reduce((s,r)=>s+r.uscita,0)};
+}
+function apriCategoriaSpesa(i){
+  const nome=DB.categorie_spesa[i];if(nome===undefined)return;
+  const u=usoCategoriaSpesa(nome);
+  document.getElementById('mc').innerHTML=`<div class="mh"></div><h3>🏷️ Categoria</h3>
+  <div class="sb" style="margin-bottom:10px">${u.n} spese registrate in totale · €${f(u.tot)}</div>
+  <div class="fg"><label>Nome categoria</label><input class="fc" id="cat-nome" value="${escHtml(nome)}"></div>
+  <div style="font-size:12px;color:#888;margin:-6px 0 10px 2px">Rinominandola, si aggiornano anche tutte le spese già registrate. Dando il nome di un'altra categoria le unisci.</div>
+  <button class="btn btn-ok" onclick="salvaNomeCategoriaSpesa(${i})">✅ Salva</button>
+  <button class="btn btn-x" onclick="eliminaCategoriaSpesa(${i})">🗑 Elimina Categoria</button>
+  <button class="btn btn-s" onclick="mostraCategorieSpesa()">← Indietro</button>`;
+}
+window.salvaNomeCategoriaSpesa=function(i){
+  const vecchio=DB.categorie_spesa[i];if(vecchio===undefined)return;
+  const nuovo=(document.getElementById('cat-nome').value||'').trim();
+  if(!nuovo){toast('Il nome non può essere vuoto');return;}
+  if(nuovo===vecchio){mostraCategorieSpesa();return;}
+  const altra=DB.categorie_spesa.findIndex((x,j)=>j!==i&&x.toLowerCase()===nuovo.toLowerCase());
+  if(altra>=0){
+    if(!confirm(`Esiste già "${DB.categorie_spesa[altra]}". Unire "${vecchio}" in "${DB.categorie_spesa[altra]}"?`))return;
+    DB.cassa.forEach(r=>{if((r.uscita||0)>0&&r.tipo===vecchio)r.tipo=DB.categorie_spesa[altra];});
+    DB.categorie_spesa.splice(i,1);
+  }else{
+    DB.cassa.forEach(r=>{if((r.uscita||0)>0&&r.tipo===vecchio)r.tipo=nuovo;});
+    DB.categorie_spesa[i]=nuovo;
+  }
+  saveDB();toast('Categoria aggiornata');mostraCategorieSpesa();
+};
+window.eliminaCategoriaSpesa=function(i){
+  const nome=DB.categorie_spesa[i];if(nome===undefined)return;
+  const u=usoCategoriaSpesa(nome);
+  if(u.n>0){toast(`${u.n} spese usano questa categoria: rinominala o uniscila a un'altra prima di eliminarla`);return;}
+  if(!confirm(`Eliminare la categoria "${nome}"?`))return;
+  DB.categorie_spesa.splice(i,1);
+  saveDB();toast('Categoria eliminata');mostraCategorieSpesa();
+};
+function esportaCategorieSpesa(){
+  if(typeof XLSX==='undefined'){toast('Libreria Excel non disponibile: controlla la connessione e riprova');return;}
+  const{per,tot,righe}=totaliPerCategoria(catPeriodo);
+  const voci=Object.keys(per).map(k=>({k,...per[k]})).sort((a,b)=>b.tot-a.tot||a.k.localeCompare(b.k));
+  const r1=[['Spese per categoria - '+ETICHETTE_PERIODO[catPeriodo]],['Generato il '+oggi()],[],['Categoria','N. spese','Totale (EUR)','% sul totale']];
+  voci.forEach(v=>r1.push([v.k===''?'Senza categoria':v.k,v.n,Math.round(v.tot*100)/100,tot>0?Math.round(v.tot/tot*1000)/10:0]));
+  r1.push(['TOTALE',righe.length,Math.round(tot*100)/100,100]);
+  const r2=[['Data','Categoria','Descrizione','Metodo','Importo (EUR)','Note']];
+  righe.slice().sort((a,b)=>parseDataIt(a.data)-parseDataIt(b.data)).forEach(r=>r2.push([r.data,r.tipo||'Senza categoria',r.descrizione,r.metodo||'Contanti',r.uscita,r.note||'']));
+  const wb=XLSX.utils.book_new();
+  const w1=XLSX.utils.aoa_to_sheet(r1);w1['!cols']=[{wch:26},{wch:10},{wch:14},{wch:14}];
+  const w2=XLSX.utils.aoa_to_sheet(r2);w2['!cols']=[{wch:12},{wch:22},{wch:34},{wch:10},{wch:14},{wch:30}];
+  XLSX.utils.book_append_sheet(wb,w1,'Per categoria');
+  XLSX.utils.book_append_sheet(wb,w2,'Dettaglio spese');
+  XLSX.writeFile(wb,`spese_per_categoria_${catPeriodo}_${oggi().replace(/\//g,'-')}.xlsx`);
+  toast('Excel scaricato');
+}
 
 function nuovoOrdineCliente(id){
   closeMO();
@@ -7792,6 +7939,8 @@ function apriMovCassa(idx){
   ${coll?`<div class="al aw" style="font-size:12px">${escHtml(coll.testo)}</div>`:''}
   <div class="fg"><label>Descrizione</label>
     <input class="fc" id="mv-desc" value="${escHtml(r.descrizione)}"></div>
+  ${(!ie&&r.tipo!=='Rettifica')?`<div class="fg"><label>Categoria di spesa</label>
+    <select class="fc" id="mv-cat">${opzioniCategorieSpesa(r.tipo||'')}</select></div>`:''}
   <div class="fg"><label>Data</label>
     <input class="fc" type="date" id="mv-data" value="${iso}"></div>
   <div class="fg"><label>Importo (€)</label>
@@ -7828,6 +7977,8 @@ window.salvaMovCassa=function(idx){
   if(Math.abs(imp-vecchio)>0.004)msg=riallineaCollegatiCassa(r,imp);
   if(ie)r.entrata=imp;else r.uscita=imp;
   r.descrizione=desc;
+  const catEl=document.getElementById('mv-cat');
+  if(catEl)r.tipo=catEl.value;
   r.metodo=met;
   r.note=(document.getElementById('mv-note').value||'').trim();
   const isoNuovo=document.getElementById('mv-data').value;
@@ -7881,8 +8032,8 @@ function moUscita(){
     <input class="fc" id="ud" placeholder="es. Carburante..." autofocus></div>
   <div class="fg"><label>Importo (€)</label>
     <input class="fc" type="number" id="ui" step="0.01" min="0" style="font-size:24px;text-align:center"></div>
-  <div class="fg"><label>Tipo</label>
-    <select class="fc" id="ut"><option>Acquisto Merce</option><option>Carburante</option><option>Telefono/Internet</option><option>Altra Uscita</option></select></div>
+  <div class="fg"><label>Categoria di spesa</label>
+    <select class="fc" id="ut">${opzioniCategorieSpesa(null)}</select></div>
   <div class="fg"><label>Note</label><input class="fc" id="un" placeholder="Facoltativo..."></div>
   <button class="btn btn-x" onclick="salvaCassa('u')">✅ Salva Spesa</button>
   <button class="btn btn-s" onclick="closeMO()">Annulla</button>`;
@@ -8048,7 +8199,10 @@ function apriMag(cod){
   <div class="fg" style="margin-top:12px"><label>Giacenza reale (dopo verifica a vista)</label>
     <input class="fc" type="number" id="rp" value="${m.giacenza}" min="0" style="font-size:22px;text-align:center"></div>
   <div style="font-size:12px;color:#888;margin:-8px 0 12px 2px">Scrivi quanti pezzi conti davvero: la differenza con la giacenza attuale (${m.giacenza}) si calcola da sola</div>
-  <button class="btn btn-s" onclick="salvRett('${codEsc}')">✏️ Salva Giacenza Verificata</button>
+  <div class="fg"><label>Scorta minima (pezzi)</label>
+    <input class="fc" type="number" id="mag-sm" value="${m.scorta_minima||0}" min="0" style="font-size:22px;text-align:center"></div>
+  <div style="font-size:12px;color:#888;margin:-8px 0 12px 2px">Sotto questa soglia il prodotto compare tra quelli da riordinare. 0 = nessun avviso.</div>
+  <button class="btn btn-s" onclick="salvRett('${codEsc}')">✏️ Salva Giacenza e Scorta Minima</button>
   <button class="btn btn-s" onclick="closeMO()">Chiudi</button>`;
   document.getElementById('mc').innerHTML=h;openMO();
 }
@@ -8068,25 +8222,41 @@ window.salvRett=function(cod){
     const differenza=gr-(m.carico-m.scarico);
     m.rettifica=differenza;
     m.giacenza=m.carico-m.scarico+m.rettifica;
+    const smEl=document.getElementById('mag-sm');
+    if(smEl&&smEl.value!=='')m.scorta_minima=Math.max(0,parseInt(smEl.value)||0);
     saveDB();closeMO();
-    toast(`Giacenza impostata a ${gr} pezzi`);go('magazzino');
+    toast(`Giacenza ${gr} pezzi · scorta minima ${m.scorta_minima||0}`);go('magazzino');
   }
 };
 
 // ── STORICO ─────────────────────────────────────────────────────────
-function pgStorico(el){
-  el.innerHTML=`<div class="sb"><span style="color:#aaa">🔍</span>
-    <input id="srch-storico" placeholder="Cerca cliente, zona, prodotto..." value="${sq}"
+let storicoFiltroCli='';
+function pgStorico(el,cliId){
+  storicoFiltroCli=cliId||'';
+  const conteggi={};
+  DB.storico.forEach(s=>{conteggi[s.id_cliente]=(conteggi[s.id_cliente]||0)+1;});
+  const clienti=Object.keys(conteggi).map(id=>{
+    const cl=DB.clienti.find(x=>x.id===id);
+    const nome=cl?cl.nome:((DB.storico.find(s=>s.id_cliente===id)||{}).nome_cliente||id);
+    return{id,nome};
+  }).sort((a,b)=>a.nome.localeCompare(b.nome));
+  el.innerHTML=`<div class="fg" style="margin-bottom:8px"><label>Cliente</label>
+    <select class="fc" id="flt-storico-cli" onchange="filtraListaStorico()">
+      <option value="">Tutti i clienti</option>
+      ${clienti.map(cl=>`<option value="${escHtml(cl.id)}"${cl.id===storicoFiltroCli?' selected':''}>${escHtml(cl.nome)} (${conteggi[cl.id]})</option>`).join('')}
+    </select></div>
+  <div class="sb"><span style="color:#aaa">🔍</span>
+    <input id="srch-storico" placeholder="Cerca cliente, zona, prodotto, n. ordine..." value="${escHtml(sq)}"
       oninput="filtraListaStorico()" autocomplete="off"></div>
-  <div id="info-storico" style="font-size:12px;color:#888;margin-bottom:6px"></div>
+  <div id="info-storico" style="font-size:12px;color:var(--br);font-weight:700;margin-bottom:6px"></div>
   <div id="lista-storico" class="card"></div>`;
   const ul=DB.storico.slice().reverse();
   let h='';
   ul.forEach(s=>{
-    const chiave=(s.nome_cliente+' '+(s.zona||'')+' '+(s.formato||'')+' '+(s.miscela||'')+' '+(s.n_ordine||'')).toLowerCase();
-    h+=`<div class="li storico-row" data-k="${escHtml(chiave)}"><div class="av" style="background:var(--gn2)">✅</div>
-      <div class="nf"><div class="nm" style="font-size:13px">${s.nome_cliente}</div>
-        <div class="sb">${s.data} · ${s.formato} ${s.miscela} ×${s.qty}</div>
+    const chiave=(s.nome_cliente+' '+(s.zona||'')+' '+(s.formato||'')+' '+(s.miscela||'')+' '+(s.n_ordine||'')+' '+(s.data||'')).toLowerCase();
+    h+=`<div class="li storico-row" data-k="${escHtml(chiave)}" data-c="${escHtml(s.id_cliente||'')}" data-o="${escHtml(s.n_ordine||s.id_consegna||'')}" data-i="${s.importo||0}" data-q="${s.qty||0}"><div class="av" style="background:var(--gn2)">✅</div>
+      <div class="nf"><div class="nm" style="font-size:13px">${escHtml(s.nome_cliente)}</div>
+        <div class="sb">${escHtml(s.data)} · ${escHtml(s.formato)} ${escHtml(s.miscela)} ×${s.qty}${s.n_ordine?' · n. '+escHtml(s.n_ordine):''}</div>
         ${s.note?`<div class="sb" style="color:var(--br)">📝 ${escHtml(s.note)}</div>`:''}
       </div>
       <div class="rt"><div class="am" style="color:var(--gn);font-size:14px">€${f(s.incassato)}</div></div>
@@ -8100,17 +8270,19 @@ function filtraListaStorico(){
   const inp=document.getElementById('srch-storico');
   sq=inp?inp.value:sq;
   const q=sq.toLowerCase();
+  const selCli=document.getElementById('flt-storico-cli');
+  const cli=selCli?selCli.value:'';
   const rows=document.querySelectorAll('#lista-storico .storico-row');
-  let visibili=0;
+  let n=0,tot=0,pz=0;const ordini=new Set();
   rows.forEach(r=>{
-    const match=!q||r.getAttribute('data-k').includes(q);
-    r.style.display=match?'':'none';
-    if(match)visibili++;
+    const ok=(!cli||r.getAttribute('data-c')===cli)&&(!q||r.getAttribute('data-k').includes(q));
+    r.style.display=ok?'':'none';
+    if(ok){n++;tot+=parseFloat(r.getAttribute('data-i'))||0;pz+=parseFloat(r.getAttribute('data-q'))||0;ordini.add(r.getAttribute('data-o'));}
   });
   const vuoto=document.getElementById('storico-vuoto');
-  if(vuoto)vuoto.style.display=visibili?'none':'';
+  if(vuoto)vuoto.style.display=n?'none':'';
   const info=document.getElementById('info-storico');
-  if(info)info.textContent=visibili+' consegne';
+  if(info)info.textContent=`${ordini.size} consegne · ${n} righe · ${pz} pezzi · €${f(tot)}`;
 }
 
 // ── LISTINO PRODOTTI ───────────────────────────────────────────────────
@@ -8128,7 +8300,7 @@ function pgListino(el){
     h+=`<div class="li listino-row" data-k="${escHtml(chiave)}" onclick="apriProdotto('${cod}')">
       <div class="av" style="background:var(--cr2)">☕</div>
       <div class="nf"><div class="nm" style="font-size:13px">${p.formato} ${p.marchio} ${p.miscela}</div>
-        <div class="sb">Acquisto €${p.prezzo_acquisto} · ${p.pz_cartone} pz/cartone</div></div>
+        <div class="sb">Acquisto €${p.prezzo_acquisto} · ${p.pz_cartone} pz/cartone${(()=>{const mg=DB.magazzino.find(x=>x.codice===p.codice);return mg&&mg.scorta_minima>0?' · scorta min '+mg.scorta_minima:'';})()}</div></div>
       <div class="rt"><div class="am" style="color:var(--br)">€${p.prezzo_vendita}</div>
         <div class="sb">vendita/pz</div></div>
     </div>`;
@@ -8204,6 +8376,8 @@ function apriProdotto(cod){
     <input class="fc" type="number" id="ep-pa" step="0.0001" min="0" value="${p.prezzo_acquisto}" style="font-size:18px"></div>
   <div class="fg"><label>Pezzi per Cartone</label>
     <input class="fc" type="number" id="ep-pc" min="1" value="${p.pz_cartone}"></div>
+  <div class="fg"><label>Scorta Minima (pezzi, in magazzino)</label>
+    <input class="fc" type="number" id="ep-sm" min="0" value="${(DB.magazzino.find(x=>x.codice===cod)||{}).scorta_minima||0}"></div>
   <button class="btn btn-ok" onclick="salvaModificaProdotto('${codEsc}')">✅ Salva Modifiche</button>
   <button class="btn btn-x" onclick="eliminaProdotto('${codEsc}')">🗑 Elimina Prodotto</button>
   <button class="btn btn-s" onclick="closeMO()">Chiudi</button>`;
@@ -8219,7 +8393,9 @@ window.salvaModificaProdotto=function(cod){
   p.prezzo_acquisto=parseFloat(document.getElementById('ep-pa').value)||0;
   p.pz_cartone=parseInt(document.getElementById('ep-pc').value)||1;
   const m=DB.magazzino.find(x=>x.codice===cod);
-  if(m){m.formato=p.formato;m.marchio=p.marchio;m.miscela=p.miscela;}
+  if(m){m.formato=p.formato;m.marchio=p.marchio;m.miscela=p.miscela;
+    const smEl=document.getElementById('ep-sm');
+    if(smEl&&smEl.value!=='')m.scorta_minima=Math.max(0,parseInt(smEl.value)||0);}
   saveDB();closeMO();toast('Prodotto aggiornato! I prezzi si applicano ai nuovi ordini.');go('listino');
 };
 
@@ -8246,6 +8422,7 @@ function apriMenu(){
   let h=`<div class="mh"></div><h3>⚙️ Strumenti</h3>
   <button class="btn btn-x" onclick="closeMO();mostraRecuperoDati()">🆘 Recupero Dati</button>
   <button class="btn btn-p" onclick="closeMO();generaReport()">📊 Report Movimenti (PDF/Excel)</button>
+  <button class="btn btn-p" onclick="closeMO();mostraCategorieSpesa()">🏷️ Categorie di Spesa</button>
   <button class="btn btn-p" onclick="closeMO();mostraRendicontoSaldi()">📋 Rendiconto Saldi Clienti${(nSosp+nCred)>0?' ('+(nSosp+nCred)+')':''}</button>
   <div class="dv"></div>
   <button class="btn btn-p" onclick="closeMO();moOrdineFornitore()">🏭 Ordine Fornitore${dr.length>0?' ('+dr.length+' prodotti)':''}</button>
